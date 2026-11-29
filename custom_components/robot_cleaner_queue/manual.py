@@ -39,7 +39,7 @@ def motor_settings(coordinator: Any, settings: dict) -> list[dict[str, int]]:
     if mode == "vacuum":
         values["water"] = "off"
         if getattr(status, "mop_route_mapping", None):
-            values["route"] = "standard"
+            values.setdefault("route", "standard")
     elif mode == "mop":
         values["suction"] = "off"
     result = {}
@@ -259,9 +259,7 @@ def capabilities(vacuum_entry, coordinator, entries, states, area_registry) -> t
     for key, vals, preferred in [("suction", suction, "balanced"), ("water", water, "medium"), ("route", routes, "standard")]:
         if (value := default(key, vals, preferred)) is not None:
             defaults[key] = value
-    def is_fast_route(value):
-        return value.strip().lower() in {"standard", "fast"}
-    routes_by_mode = {"vacuum": [], "vacuum_mop": [r for r in routes if is_fast_route(r)], "mop": routes, "vacuum_then_mop": routes}
+    routes_by_mode = mode_routes(routes, clean_efficiency(coordinator))
     valid_routes = routes_by_mode.get(defaults["mode"], [])
     if defaults.get("route") not in valid_routes:
         defaults.pop("route", None)
@@ -282,6 +280,24 @@ def capabilities(vacuum_entry, coordinator, entries, states, area_registry) -> t
     if not supported:
         result["error"] = "Manual cleaning requires an available native Roborock robot, supported cleaning-mode controls, and a known current map."
     return result, selected, targets
+
+
+def clean_efficiency(coordinator) -> bool:
+    """The robot's CleanEfficiency flag; unknown counts as absent."""
+    features = getattr(getattr(coordinator, "properties_api", None), "device_features", None)
+    return getattr(features, "is_clean_efficiency_supported", False) is True
+
+
+def mode_routes(routes: list[str], efficiency: bool) -> dict[str, list[str]]:
+    """Routes per mode, as LocalRock offers them.
+
+    Every mode, Vacuum included, offers every route. Vacuum then mop is the
+    official app's own sequence, which allows only Standard and Fast unless the
+    robot reports CleanEfficiency.
+    """
+    fast = [r for r in routes if r.strip().lower() in {"standard", "fast"}]
+    return {"vacuum": list(routes), "vacuum_mop": list(routes), "mop": list(routes),
+            "vacuum_then_mop": list(routes) if efficiency else fast}
 
 
 def suction_options(caps: dict, mode: str) -> list[str]:
@@ -311,13 +327,15 @@ def build_plan(rooms: list[str], setup: dict, caps: dict, targets: dict, map_id:
     if isinstance(repeat, bool) or not isinstance(repeat, int) or repeat not in caps["repeats"]:
         raise ValueError("Choose one or two cleaning runs per area.")
     normalized = {"mode": mode, "repeat": repeat}
-    for key, relevant in [("suction", mode != "mop"), ("water", mode != "vacuum"), ("route", mode != "vacuum")]:
+    for key, relevant in [("suction", mode != "mop"), ("water", mode != "vacuum"), ("route", True)]:
         values = caps["routes_by_mode"][mode] if key == "route" else suction_options(caps, mode) if key == "suction" else caps[key]
         if not relevant:
             if key in setup:
                 raise ValueError(f"{key.title()} is not a setting for the selected cleaning mode.")
             continue
-        value = setup.get(key, caps["defaults"].get(key))
+        # A vacuum pass ran on Standard before it had a route; keep plans without one unchanged.
+        fallback = "standard" if key == "route" and mode == "vacuum" else caps["defaults"].get(key)
+        value = setup.get(key, fallback)
         if not values:
             if key in setup:
                 raise ValueError(f"The robot does not expose {key} for this mode.")
@@ -337,8 +355,10 @@ def build_plan(rooms: list[str], setup: dict, caps: dict, targets: dict, map_id:
                 settings = {"mode": MODES[phase]}
                 if phase != "mop" and "suction" in normalized:
                     settings["suction"] = normalized["suction"]
-                if phase != "vacuum":
-                    settings.update({k: normalized[k] for k in ("water", "route") if k in normalized})
+                if phase != "vacuum" and "water" in normalized:
+                    settings["water"] = normalized["water"]
+                if "route" in normalized:
+                    settings["route"] = normalized["route"]
                 stages.append({"target": target, "mode": phase, "room_index": room_index, "pass_index": pass_index,
                                "repeat_index": repeat_index, "settings": settings, "map_id": map_id,
                                "segments": list(targets[target]["segments"]) if target else []})
@@ -394,7 +414,10 @@ def build_room_plan(requests: list, defaults: dict, caps: dict, targets: dict,
         merged = {**defaults, **spec}
         # Discard only inherited settings made irrelevant by an explicit room mode.
         # Explicitly contradictory settings are still rejected by build_plan.
-        irrelevant = {"water", "route"} if merged.get("mode") == "vacuum" else {"suction"} if merged.get("mode") == "mop" else set()
+        irrelevant = {"water"} if merged.get("mode") == "vacuum" else {"suction"} if merged.get("mode") == "mop" else set()
+        # A route inherited from mixed-mode defaults does not carry over to a vacuum room.
+        if merged.get("mode") == "vacuum" and "route" not in spec:
+            merged.pop("route", None)
         for key in irrelevant - spec.keys():
             merged.pop(key, None)
         normalized, room_stages = build_plan([room_id], merged, caps, targets, map_id)

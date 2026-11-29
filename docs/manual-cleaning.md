@@ -38,7 +38,7 @@ It also returns a read-only zone report, because the Roborock app names every ro
 
 The report never writes configuration, never creates areas and never switches maps. One area may cover several robot rooms: a `Kitchen` area mapped to `0_12` and `0_13` cleans both, and the report shows which app rooms those are. Rooms the app names but no area claims are listed so they can be mapped deliberately in Home Assistant rather than silently disappearing from manual tiles. Defaults use an exposed current value where safe, otherwise an available balanced/medium/standard option.
 
-The manual form excludes off, SmartPlan, custom room programs, and remembered custom water flow from fine controls. In particular, an exposed `custom_water_flow` selector does not reveal the numeric setting that the Roborock app remembers; the card cannot truthfully display or edit that number. Vacuum & mop exposes standard/fast routes when offered; deep routes are limited to the mop phase. Route is omitted for vacuum-only cleaning.
+The manual form excludes off, SmartPlan, custom room programs, and remembered custom water flow from fine controls. In particular, an exposed `custom_water_flow` selector does not reveal the numeric setting that the Roborock app remembers; the card cannot truthfully display or edit that number. Routes follow the LocalRock app: Vacuum, Vacuum & mop and Mop offer every route the robot exposes (Standard, Deep, Deep+, Fast). Vacuum then mop offers only Standard and Fast, as the official app's own vacuum-then-mop sequence does, unless the robot reports the CleanEfficiency feature. The chosen route is used for both passes. A vacuum room without a route runs on Standard, as it did before routes were offered for Vacuum. Max+ stays Vacuum-only.
 
 ## Start action
 
@@ -56,7 +56,7 @@ data:
     repeat: 1
 ```
 
-`rooms: []` means whole home. Mode values are `vacuum`, `vacuum_mop`, `mop` or `vacuum_then_mop`, only when returned by capabilities. Omit suction for mop-only; omit water and route for vacuum-only. The backend rejects unsupported values, irrelevant settings, duplicate/overlapping areas, areas on another map, and more than 32 areas. At most 128 stages can be generated.
+`rooms: []` means whole home. Mode values are `vacuum`, `vacuum_mop`, `mop` or `vacuum_then_mop`, only when returned by capabilities. Omit suction for mop-only; omit water for vacuum-only. Route is optional for vacuum-only and defaults to Standard. The backend rejects unsupported values, irrelevant settings, duplicate/overlapping areas, areas on another map, and more than 32 areas. At most 128 stages can be generated.
 
 Direct integration service calls accept `rooms` and `setup` and return validation failures to the card; no script wrapper is needed. The ordinary `pause`, `resume`, `cancel`, and `return_to_dock` commands apply to every plan. Cancellation clears future work and does not claim to stop an active robot operation.
 

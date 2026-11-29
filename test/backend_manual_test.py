@@ -70,6 +70,8 @@ class ManualPlanTests(unittest.TestCase):
     def test_combined_payload_keeps_inactive_motors_off(self):
         self.assertEqual(manual.motor_settings(self.coordinator, {"mode":"vacuum", "suction":"max_plus"}),
                          [{"fan_power":108, "water_box_mode":200, "mop_mode":300}])
+        self.assertEqual(manual.motor_settings(self.coordinator, {"mode":"vacuum", "suction":"max", "route":"deep"}),
+                         [{"fan_power":104, "water_box_mode":200, "mop_mode":301}])
         self.assertEqual(manual.motor_settings(self.coordinator, {"mode":"mop", "water":"high", "route":"deep"}),
                          [{"fan_power":105, "water_box_mode":203, "mop_mode":301}])
 
@@ -95,7 +97,14 @@ class ManualPlanTests(unittest.TestCase):
         self.assertEqual(self.caps["water"], ["low", "medium", "high"])
         self.assertEqual(self.caps["defaults"]["water"], "medium")
         self.assertEqual(self.caps["suction"], ["quiet", "balanced", "max"])
-        self.assertEqual(self.caps["routes_by_mode"]["vacuum_mop"], ["standard", "fast"])
+        # LocalRock: every mode offers every route; its Vacuum then mop sequence allows only
+        # Standard and Fast unless the robot reports CleanEfficiency.
+        for mode in ["vacuum", "vacuum_mop", "mop"]:
+            self.assertEqual(self.caps["routes_by_mode"][mode], ["standard", "deep", "deep_plus", "fast"])
+        self.assertEqual(self.caps["routes_by_mode"]["vacuum_then_mop"], ["standard", "fast"])
+        self.coordinator.properties_api.device_features = NS(is_clean_efficiency_supported=True)
+        caps = manual.capabilities(self.vacuum, self.coordinator, self.entries, self.states, self.areas)[0]
+        self.assertEqual(caps["routes_by_mode"]["vacuum_then_mop"], ["standard", "deep", "deep_plus", "fast"])
         self.assertNotIn("segments", str(self.caps["room_targets"]))
 
     def test_area_icons_are_optional_metadata_without_changing_cleaning_targets(self):
@@ -115,18 +124,28 @@ class ManualPlanTests(unittest.TestCase):
         self.assertFalse(manual.capabilities(self.vacuum, self.coordinator, self.entries, self.states, self.areas)[0]["supported"])
 
     def test_two_pass_order_repeats_and_mode_specific_settings(self):
-        setup, stages = self.build(repeat=2, suction="max", water="high", route="deep")
+        setup, stages = self.build(repeat=2, suction="max", water="high", route="fast")
         self.assertEqual([(s["target"], s["mode"], s["repeat_index"]) for s in stages],
                          [(r, m, n) for m in ["vacuum", "mop"] for r in ["kitchen", "office"] for n in [0, 1]])
-        self.assertEqual(stages[0]["settings"], {"mode": "vacuum", "suction": "max"})
-        self.assertEqual(stages[4]["settings"], {"mode": "mop", "water": "high", "route": "deep"})
+        self.assertEqual(stages[0]["settings"], {"mode": "vacuum", "suction": "max", "route": "fast"})
+        self.assertEqual(stages[4]["settings"], {"mode": "mop", "water": "high", "route": "fast"})
         self.assertEqual(stages[0]["segments"], ["0_1", "0_2"])
         self.assertEqual(setup["repeat"], 2)
+
+    def test_routes_follow_localrock(self):
+        _, stages = self.build(mode="vacuum", route="deep_plus")
+        self.assertEqual(stages[0]["settings"], {"mode": "vacuum", "suction": "max", "route": "deep_plus"})
+        _, stages = self.build(mode="vacuum")
+        self.assertEqual(stages[0]["settings"]["route"], "standard")   # plans without a route keep Standard
+        _, stages = self.build(mode="vacuum_mop", water="high", route="deep")
+        self.assertEqual(stages[0]["settings"]["route"], "deep")
+        with self.assertRaises(ValueError):
+            self.build(mode="vacuum_then_mop", route="deep_plus")
 
     def test_whole_home_and_parameter_validation(self):
         self.assertEqual(len(self.build(rooms=[], repeat=2)[1]), 4)
         invalid = [{"mode": "smart_mode"}, {"mode": "vacuum", "water": "high"}, {"mode": "mop", "suction": "max"},
-                   {"mode": "vacuum_mop", "route": "deep"}, {"mode": "mop", "water": "custom_water_flow"},
+                   {"mode": "vacuum_then_mop", "route": "deep"}, {"mode": "mop", "water": "custom_water_flow"},
                    {"mode": "vacuum", "suction": "off"}, {"mode": "vacuum", "repeat": True}, {"mode": "vacuum", "repeat": 3},
                    {"mode": "vacuum", "raw_command": "anything"}]
         for setup in invalid:
@@ -238,7 +257,7 @@ class RoomReportTests(unittest.TestCase):
         self.assertEqual([stage["target"] for stage in stages], ["0_2", "0_1"])
         self.assertEqual(stages[0]["settings"]["mode"], "mop")
         self.assertNotIn("suction", stages[0]["settings"])          # mop needs no suction
-        self.assertEqual(stages[1]["settings"], {"mode": "vacuum", "suction": "max"})
+        self.assertEqual(stages[1]["settings"], {"mode": "vacuum", "suction": "max", "route": "standard"})
         self.assertEqual(stages[0]["segments"], ["2"])              # the robot's own segment
 
     def test_mixed_room_defaults_and_repeats_keep_room_indices(self):
@@ -631,7 +650,7 @@ class ManagerTraceTests(unittest.IsolatedAsyncioTestCase):
         await self.save_rooms(rooms=[{"id":"0_1", "mode":"vacuum"}, {"id":"0_3", "mode":"mop"}])
         plan = self.manager.saved_presets["vacuum.robot"]
         self.assertEqual(plan["rooms"], [
-            {"id":"0_1", "mode":"vacuum", "repeat":1, "suction":"max"},
+            {"id":"0_1", "mode":"vacuum", "repeat":1, "suction":"max", "route":"standard"},
             {"id":"0_3", "mode":"mop", "repeat":1, "water":"medium", "route":"standard"}])
         self.assertEqual(plan["setup"], {})
         self.coordinator.properties_api.status.fan_speed_name = "quiet"
