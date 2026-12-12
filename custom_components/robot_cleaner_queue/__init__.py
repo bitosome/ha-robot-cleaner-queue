@@ -690,6 +690,7 @@ class Manager:
                             "robot_observed_at": current.observed_at, "robot_activity": current.vacuum,
                             "robot_connected": current.connected, "robot_job": current.job,
                             "robot_settings": dict(current.settings),
+                            "robot_water_shortage": current.water_shortage,
                             "robot_battery": current.battery, "dock_controls": self.dock_controls(vacuum, current, entities),
                             **self.recovery_state(current),
                             **self.continuation_state(current)}

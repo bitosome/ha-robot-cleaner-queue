@@ -66,6 +66,8 @@ class Snapshot:
     clean_time: int | float | None = None
     error_detail: str = ""
     dock_controls: dict[str, str] = field(default_factory=dict)
+    # The robot's own water tank, not the dock's. None when the robot does not report it.
+    water_shortage: bool | None = None
 
     @property
     def robot_healthy(self) -> bool:
@@ -710,6 +712,7 @@ class Queue:
         restart.remember(self, snapshot)
         recovery.observe_job(self, snapshot, now)
         history.observe_running(self, snapshot, now, CLEANING_STATUS)
+        history.observe_water(self, snapshot, now, CLEANING_STATUS)
         effect = self._observe(self.execution_snapshot(snapshot), now)
         history.sync(self, now)
         return effect

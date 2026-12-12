@@ -48,6 +48,9 @@ def snapshot(coordinator: Any, vacuum_state: str) -> Snapshot:
     error = number(getattr(status, "error_code", None))
     dock_error = number(getattr(status, "dock_error_status", None))
     connected = bool(getattr(coordinator, "last_update_success", False))
+    # Same field as the native "Water shortage" binary sensor (python-roborock 7.4.2).
+    shortage = getattr(status, "water_shortage_status", None)
+    shortage = shortage if isinstance(shortage, bool) else number(shortage)
     if vacuum_state == "unknown" and connected:
         vacuum_state = NATIVE_ACTIVITY_FALLBACK.get(number(getattr(status, "state", None)), vacuum_state)
     return Snapshot(
@@ -69,6 +72,7 @@ def snapshot(coordinator: Any, vacuum_state: str) -> Snapshot:
         dock_drying=(None if getattr(status, "dry_status", None) is None
                      else bool(getattr(status, "dry_status"))),
         record=clean_record(getattr(getattr(data, "clean_summary", None), "last_clean_record", None)),
+        water_shortage=None if shortage is None else bool(shortage),
         observed_at=(getattr(coordinator, "_last_update_success_time", None).timestamp()
                      if getattr(coordinator, "_last_update_success_time", None) is not None else 0),
     )

@@ -286,6 +286,16 @@ Only an accepted new manual plan archives the previous run; rejected starts and 
 controls do not change history. At most five previous runs are retained, newest first.
 Saved plan/default preferences are separate and are not modified by activity recording.
 
+A completed pass proves floor coverage, not that water reached the floor. Each stage therefore
+carries `water_shortage_at`: the first fresh observation in which the robot reported its own
+water tank empty (`water_shortage_status`, the native "Water shortage" sensor) while that
+Vacuum & mop or Mop pass was cleaning. It is evidence beside the outcome and never changes the
+pass state, stops the queue or sends a command. Vacuum passes are not marked, a retry clears
+the mark, and the same condition is journaled in `faults` with source `water`. The dock's
+clean-water tank (`water_empty`) is a different signal and keeps its own rules. The queue
+sensor's `robot_water_shortage` attribute reports the live value, or null when the robot does
+not provide it.
+
 The queue sensor exposes `run_history_version: 1`, a monotonically increasing
 `history_revision`, and small `last_run` / `previous_runs` summaries. Each summary
 contains `run_id`, `vacuum`, `state`, `assigned_at`, `updated_at`, `finished_at`,

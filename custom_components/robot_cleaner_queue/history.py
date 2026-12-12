@@ -18,6 +18,8 @@ MAX_FAULT_EVENTS = 24
 STATES = {"pending", "preparing", "starting", "running", "paused", "attention", "completed", "cancelled", "finishing", "recovering"}
 SETTINGS = {"mode", "suction", "water", "route", "repeat"}
 LIVE_STATES = {"preparing", "starting", "running", "paused", "finishing", "recovering"}
+FAULT_SOURCES = {"robot", "dock", "connection", "water"}
+MOPPING_MODES = {"mop", "vacuum_mop"}
 
 
 def timestamp(value):
@@ -33,7 +35,7 @@ def _stage(stage, index):
             "room_index": stage.get("room_index", index), "pass_index": stage.get("pass_index", 0),
             "repeat_index": stage.get("repeat_index", 0), "settings": _settings(stage.get("settings")),
             "state": "pending", "started_at": None, "finished_at": None, "confirmed_at": None,
-            "reason": "", "evidence_source": "queue"}
+            "water_shortage_at": None, "reason": "", "evidence_source": "queue"}
 
 
 def from_queue(queue, assigned_at=None, room_names=None):
@@ -80,7 +82,7 @@ def normalize(value):
             stage[key] = raw.get(key) if isinstance(raw.get(key), int) and not isinstance(raw.get(key), bool) and raw[key] >= 0 else 0
         stage.update(state=raw["state"], reason=str(raw.get("reason") or "")[:600],
                      evidence_source=raw.get("evidence_source") if isinstance(raw.get("evidence_source"), str) and raw["evidence_source"] in {"queue", "native_record", "legacy_queue", "recorder"} else "queue")
-        for key in ("started_at", "finished_at", "confirmed_at"):
+        for key in ("started_at", "finished_at", "confirmed_at", "water_shortage_at"):
             stage[key] = timestamp(raw.get(key))
         stages.append(stage)
     rooms = []
@@ -105,7 +107,7 @@ def normalize_faults(value):
              "message": str(e.get("message") or "")[:300], "room_id": str(e.get("room_id") or "")[:200],
              "evidence_source": "recorder" if e.get("evidence_source") == "recorder" else "native"}
             for e in events[-MAX_FAULT_EVENTS:]
-            if isinstance(e, dict) and isinstance(e.get("source"), str) and e["source"] in {"robot", "dock", "connection"}]
+            if isinstance(e, dict) and isinstance(e.get("source"), str) and e["source"] in FAULT_SOURCES]
 
 
 def observe_faults(queue, snapshot, now):
@@ -125,6 +127,8 @@ def observe_faults(queue, snapshot, now):
         if snapshot.dock_error not in {"unavailable", "unknown"}:
             code = snapshot.dock_error if snapshot.dock_error not in {"ok", "none"} else ""
             states["dock"] = (code, "Clean-water tank empty" if code == "water_empty" else "Dock: " + code.replace("_", " "))
+        if snapshot.water_shortage is not None:
+            states["water"] = ("water_shortage" if snapshot.water_shortage else "", "Robot water tank empty")
     for source, (code, message) in states.items():
         unresolved = [e for e in events if e["source"] == source and e.get("resolved_at") is None]
         if any(e["code"] == code for e in unresolved):
@@ -250,6 +254,28 @@ def observe_running(queue, snapshot, now, cleaning_status):
         _changed(queue, before, now)
 
 
+def observe_water(queue, snapshot, now, cleaning_status):
+    """Date the first time the robot reports its own tank empty during a mopping pass.
+
+    A pass can still complete: the native record proves the floor was covered, not
+    that water reached it. The mark is evidence beside the completion, never a
+    reason to stop, and only a fresh observation of floor work can set it.
+    """
+    ensure(queue)
+    if (not _belongs(queue) or queue.phase not in {"starting", "running"} or queue.next_pending
+            or snapshot.water_shortage is not True or not snapshot.connected
+            or snapshot.job != "on" or snapshot.status not in cleaning_status
+            or not queue.started_at <= snapshot.observed_at <= now):
+        return
+    if not 0 <= queue.current_index < len(queue.last_run["stages"]):
+        return
+    stage = queue.last_run["stages"][queue.current_index]
+    if stage["mode"] in MOPPING_MODES and stage.get("water_shortage_at") is None:
+        before = deepcopy(queue.last_run)
+        stage["water_shortage_at"] = timestamp(snapshot.observed_at)
+        _changed(queue, before, now)
+
+
 def complete_stage(queue, record, now):
     """Call only after the engine verifies a matching successful native record."""
     ensure(queue)
@@ -298,7 +324,7 @@ def retry_stage(queue, now):
         return
     before = deepcopy(queue.last_run)
     stage = queue.last_run["stages"][queue.current_index]
-    stage.update(started_at=None, finished_at=None, confirmed_at=None, reason="", evidence_source="queue")
+    stage.update(started_at=None, finished_at=None, confirmed_at=None, water_shortage_at=None, reason="", evidence_source="queue")
     queue.last_run["interruptions"].append({"at": timestamp(now), "reason": "The user retried the unconfirmed pass; confirmed passes were retained."})
     queue.last_run["interruptions"] = queue.last_run["interruptions"][-MAX_INTERRUPTION_EVENTS:]
     _changed(queue, before, now)

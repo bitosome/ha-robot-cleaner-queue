@@ -371,6 +371,79 @@ class FaultJournalTests(unittest.TestCase):
         old=deepcopy(q.last_run);old.pop("faults")
         self.assertEqual(history.normalize(old)["faults"],[])
 
+    def test_water_shortage_is_dated_on_the_mopping_pass_and_survives_completion(self):
+        q = start(stages=[stage("0_1", "vacuum_mop"), stage("0_2", "mop", 1)])
+        dispatch_and_ack(q)
+        active = qtests.cleaning(); active.observed_at = 150; active.water_shortage = True
+        q.observe(active, 150)
+        first = q.last_run["stages"][0]
+        self.assertEqual((first["state"], first["water_shortage_at"]), ("running", 150))
+        active.observed_at = 170
+        q.observe(active, 170)
+        self.assertEqual(first["water_shortage_at"], 150, "Only the first report is dated")
+        q.observe(qtests.ready(qtests.record(125, 200), observed_at=202), 202)
+        done, pending = q.last_run["stages"]
+        self.assertEqual((done["state"], done["water_shortage_at"]), ("completed", 150))
+        self.assertIsNone(pending["water_shortage_at"])
+        restored = Queue.restore(q.dump())
+        self.assertEqual(restored.last_run["stages"][0]["water_shortage_at"], 150)
+        self.assertEqual(history.response(restored, "vacuum.robot")["last_run"]["stages"][0]["water_shortage_at"], 150)
+
+    def test_water_shortage_needs_a_fresh_floor_observation_of_a_mopping_pass(self):
+        cases = {
+            "vacuum pass": dict(stages=[stage("0_1", "vacuum")]),
+            "not reported": dict(shortage=None), "tank has water": dict(shortage=False),
+            "washing at the dock": dict(status="washing_the_mop"),
+            "no job": dict(job="off"), "disconnected": dict(connected=False),
+            "stale observation": dict(observed_at=50),
+        }
+        for name, case in cases.items():
+            with self.subTest(name):
+                q = start(stages=case.get("stages") or [stage("0_1", "vacuum_mop")])
+                dispatch_and_ack(q)
+                active = qtests.cleaning()
+                active.observed_at = case.get("observed_at", 150)
+                active.water_shortage = case.get("shortage", True)
+                active.status = case.get("status", active.status)
+                active.job = case.get("job", active.job)
+                active.connected = case.get("connected", True)
+                history.observe_water(q, active, 150, qtests.engine.CLEANING_STATUS)
+                self.assertIsNone(q.last_run["stages"][0]["water_shortage_at"])
+
+    def test_retrying_a_pass_clears_its_water_shortage_mark(self):
+        q = start(stages=[stage("0_1", "mop")])
+        dispatch_and_ack(q)
+        active = qtests.cleaning(); active.observed_at = 150; active.water_shortage = True
+        q.observe(active, 150)
+        self.assertEqual(q.last_run["stages"][0]["water_shortage_at"], 150)
+        history.retry_stage(q, 300)
+        self.assertIsNone(q.last_run["stages"][0]["water_shortage_at"])
+
+    def test_old_history_without_a_water_mark_migrates_and_bad_values_are_dropped(self):
+        q = first_complete()
+        old = deepcopy(q.last_run)
+        for item in old["stages"]:
+            item.pop("water_shortage_at")
+        self.assertTrue(all(s["water_shortage_at"] is None for s in history.normalize(old)["stages"]))
+        old["stages"][0]["water_shortage_at"] = "yesterday"
+        self.assertIsNone(history.normalize(old)["stages"][0]["water_shortage_at"])
+
+    def test_robot_water_tank_fault_is_journaled_with_its_room_and_resolved(self):
+        q = start(stages=[stage("0_1", "vacuum_mop")]); q.phase = "running"
+        current = qtests.cleaning(); current.observed_at = 150; current.water_shortage = True
+        history.observe_faults(q, current, 150); history.observe_faults(q, current, 151)
+        water = [f for f in q.last_run["faults"] if f["source"] == "water"]
+        self.assertEqual(len(water), 1)
+        self.assertEqual((water[0]["code"], water[0]["message"], water[0]["room_id"], water[0]["resolved_at"]),
+                         ("water_shortage", "Robot water tank empty", "0_1", None))
+        current.water_shortage = None; current.observed_at = 160
+        history.observe_faults(q, current, 160)
+        self.assertIsNone(water[0]["resolved_at"], "A robot that stops reporting its tank does not resolve the fault")
+        current.water_shortage = False; current.observed_at = 170
+        history.observe_faults(q, current, 170)
+        self.assertEqual(q.last_run["faults"][0]["resolved_at"], 170)
+        self.assertEqual(Queue.restore(q.dump()).last_run["faults"], q.last_run["faults"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

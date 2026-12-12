@@ -139,6 +139,15 @@ class NativeActivityTests(unittest.TestCase):
         current = adapter.snapshot(coordinator, "docked")
         self.assertEqual((current.in_returning, current.battery, current.clean_time), (None, None, None))
 
+    def test_robot_water_tank_is_read_from_the_cached_status_and_never_guessed(self):
+        for raw, expected in [(1, True), (0, False), (True, True), (False, False), (None, None), ("1", None)]:
+            with self.subTest(raw=raw):
+                native = NativeStatus(NativeState.segment_mopping, job=3)
+                native.water_shortage_status = raw
+                coordinator = NS(data=NS(status=native, clean_summary=NS(last_clean_record=None)), last_update_success=True)
+                self.assertIs(adapter.snapshot(coordinator, "cleaning").water_shortage, expected)
+        self.assertIsNone(cached_native(NativeState.segment_mopping, job=3).water_shortage, "Robots without the field report nothing")
+
     def test_unrecognized_and_missing_native_codes_fail_closed(self):
         for code in [0, 8, 9999, None, True, "25"]:
             with self.subTest(code=code):

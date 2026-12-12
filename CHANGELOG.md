@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.0
+
+- A mopping pass records when the robot ran out of water. The first time the robot reports its own water tank empty while a Vacuum & mop or Mop pass is on the floor, the pass keeps a `water_shortage_at` time in the run history. The pass can still complete: the native record proves floor coverage, not that water reached the floor. Vacuum passes are never marked, and retrying a pass clears its mark.
+- The robot's water tank is journaled under faults as `water` / "Robot water tank empty", with the room and the time it was resolved. This is separate from the dock's clean-water tank.
+- The queue sensor exposes `robot_water_shortage` (true, false, or null when the robot does not report it) so the card can warn during any job, including one started outside the queue.
+- Nothing is stopped or blocked by this signal, and no robot command is sent.
+
 ## 0.19.0
 
 - Cleaning routes follow the LocalRock app. Vacuum and Vacuum & mop now offer every route the robot exposes (Standard, Deep, Deep+, Fast), as Mop already did. Vacuum then mop is limited to Standard and Fast unless the robot reports CleanEfficiency, and its route applies to both passes.
